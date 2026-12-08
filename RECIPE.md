@@ -78,7 +78,7 @@ The pond at five times of day:
   - **Return:** it pauses half a second, then swims back to the best spot on its loop and carries on gliding. Clicking a fleeing fish again sends it off again.
 - **Resizing:** the loops scale to the pond's size. Below 120px wide, the banks, reeds, pads, glints and petal disappear, and tancho swims a small central loop with a smaller sway (±0.55px).
 - **Appearance:** switching between dark and light appearance swaps the water, texture strength, glint and ripple colors at once. The border follows the theme.
-- **Time of day:** the daylight tint and glow are recomputed on every redraw, at least once a second. The change is too slow to see. The same tint applies in dark and light.
+- **Time of day:** the daylight tint and glow are recomputed on every redraw, about 30 times a second. The change is too slow to see. The same tint applies in dark and light.
 - No keys, no hover effects, no menus.
 
 **Built from:**
@@ -97,18 +97,19 @@ The pond at five times of day:
 - **Mod `koi`:**
   - **Files:**
     - `mod.json`: `{"place":"none"}`.
-    - `main.js`: one `View`, the pond, and a `Koi` class for each fish's own state: where it is drawn, its facing and bend, when it next turns, and its moves.
-    - `sprites.js`: generated. It holds `HEADINGS` (16) and each fish's sprite `size` and `head` (mouth offset): kohaku 34/9, ogon 30/8, sanke 30/8, tancho 26/7.
+    - `main.js`: one `View`, the pond, and a `Koi` class for each fish's own state: where it is drawn, its facing and bend, its fade, its tail frame, and its moves.
+    - `sprites.js`: generated. It holds `HEADINGS` (16), `FRAMES` (20), `GAP` (2), `FRAME_MS` (ms per tail frame for each gait) and each fish's sprite `size` and `head` (mouth offset): kohaku 34/9, ogon 30/8, sanke 30/8, tancho 26/7.
   - **API used:**
     - `herdr`: only `theme().border`, `settings().dark`, `settings().zoom` and `window()?.visible`. It runs no commands.
     - JS: `Date` for the local hour.
-    - `gpui-kit`: `div` and `image`; `.overflow_hidden`, `.rounded` and `.rounded_tl`/`_tr`/`_bl`/`_br`; `.transition` (left, top, opacity, width, height); `.loop` (opacity, left, top); `.on_size_change`; `.on_mouse_down("left")` with `event.local_position`; `cx.timer.every` and `cx.timer.after`, and `.cancel()` on the tasks they return.
+    - `gpui-kit`: `div` and `image`; `.overflow_hidden`, `.rounded` and `.rounded_tl`/`_tr`/`_bl`/`_br`; `.on_size_change`; `.on_mouse_down("left")` with `event.local_position`; `cx.timer.every` and `cx.timer.after`, and `.cancel()` on the tasks they return. It uses no `.transition`, no `.loop` and no animated images.
   - **What it doesn't do:** it runs no programs, reads no files, keeps no state and opens no network connections.
 - **Ticks:**
-  - **Swim tick:** every 1000ms the script moves each koi to its next point on the loop. A 1000ms linear `transition` on `left`/`top` carries it there natively.
-  - **Hidden window:** the first swim tick that finds `window()?.visible` false cancels its timer, so the koi hold still. `render` starts it again when the window is visible. While hidden no timer redraws: every `cx.notify()` is skipped. A startle or ripple already under way runs its remaining timers but doesn't redraw.
-  - **Facing timer:** the facing is worked out from the time, not stepped by a tick. After each move the script works out when the next fish will change direction slot or bend, and sets one `cx.timer.after` for the first 100ms mark (counted from the swim tick) after that. Setting a new one cancels the last. It redraws then and sets the next one. Nothing wakes while no fish is turning, and it doesn't set another while the window is hidden.
-  - **Startle:** flees and returns run as chains of `cx.timer.after` legs.
+  - **Frame tick:** every 33ms the script redraws the pond. Everything that moves is worked out from the time on each redraw: where each koi is along its current move, its facing, bend, fade and tail frame, and the glints, pads, petal and ripples. Nothing animates natively, so between ticks Herdr has nothing to redraw.
+  - **Swim step:** the first frame tick at least 950ms after the last swim step moves each koi to its next point on the loop. The koi slides there in a straight line over 1000ms, drawn at each frame tick.
+  - **Hidden window:** the first frame tick that finds `window()?.visible` false cancels its timer, so the pond holds still and nothing redraws. `render` starts it again when the window is visible. A startle already under way runs its remaining legs without redrawing.
+  - **Startle:** flees and returns run as chains of `cx.timer.after` legs. They only change each koi's move; the frame tick draws them.
+  - **Clicks** redraw at once, so the splash shows without waiting for the next tick.
 - **Loops:** a closed Catmull-Rom spline through route points, given as fractions of the pond's width and height. The spline is sampled 400 times, then resampled evenly by arc length plus 9px per radian of turning. The extra length in bends is what slows a koi there. 400 points land within 0.3px of 1600 at every pond size tried, up to 600×200, and cost a quarter as much to build.
   - kohaku: `.18,.55 .29,.30 .52,.24 .76,.34 .83,.53 .65,.72 .40,.77 .20,.71`
   - ogon: `.23,.50 .37,.36 .59,.39 .77,.28 .85,.47 .70,.62 .47,.65 .27,.77 .16,.65`
@@ -125,7 +126,7 @@ The pond at five times of day:
   | tancho | .52 | 6 | −1 | .7 | .65 | 1.05 | .35 |
 
 - **Motion formulas:** in these, L is laziness and r is reactivity.
-  - **Clock:** each koi keeps its own clock. Each swim tick adds 1000ms × mood rate × pace, and u = (clock mod 32000) / 32000.
+  - **Clock:** each koi keeps its own clock. Each swim step adds 1000ms × mood rate × pace, and u = (clock mod 32000) / 32000.
   - **Place on the loop:** the place is
     `phase + direction × (u + 0.42·sin(2π·bursts·u + 2π·phase)/(2π·bursts) + 0.22·sin(4π·u + 4π·phase)/(4π))`.
     The koi is then offset sideways (perpendicular to the loop) by `1.8·sin(6π·u + 11·phase)` px. The target heading comes from the poses at u ± 0.0008.
@@ -134,9 +135,12 @@ The pond at five times of day:
     - after coast: hover .35, glide .65;
     - after hover: glide .7, coast .3.
 
-    Each weight is multiplied by glide 1.4−L, coast 0.6+L, or hover 0.4+1.2L. The length drawn from the mood's range is multiplied by 1.3−0.6L for glide, or 0.7+0.6L for coast and hover. Each tick, rate += (mood rate − rate) × 0.7. The gait is `coast` when the rate is below 0.6, else `cruise`.
+    Each weight is multiplied by glide 1.4−L, coast 0.6+L, or hover 0.4+1.2L. The length drawn from the mood's range is multiplied by 1.3−0.6L for glide, or 0.7+0.6L for coast and hover. Each swim step, rate += (mood rate − rate) × 0.7. The gait is `coast` when the rate is below 0.6, else `cruise`.
   - **Facing:** the facing turns toward the target heading at 150°/s × (0.75 + 0.5·agility) and stops when it gets there. The bend is `right` or `left` when the current move turns faster than 0.45 rad/s, or else when the facing lags the heading by more than 0.3 rad. There is no bend while coasting. A positive turn (clockwise on screen, where y grows downward) is `right`.
-  - **Depth:** shallow and deep alternate. Each picks a random opacity in its range and holds it for a random time. The crossfade is a random 2000–4000ms, or 900ms when startled.
+  - **Easing:** ease-in is t², ease-out is 1 − (1 − t)², and ease-in-out is 2t² up to t = 0.5, then 1 − (2 − 2t)²/2.
+  - **Depth:** shallow and deep alternate. Each picks a random opacity in its range and holds it for a random time. The crossfade is a random 2000–4000ms, or 900ms when startled, eased in and out from the opacity shown when it starts.
+  - **Tail:** each koi keeps a tail position, starting at phase × 20 frames. Each redraw adds the time since the last redraw ÷ the current gait's ms per frame, and the frame shown is its whole part mod 20. A gait or bend change keeps the tail where it is.
+  - **Ambient:** glints, pads and the petal swing from one value to the other and back once per period, eased in and out each way, from the wall clock: from + (to − from) × ease-in-out(1 − |1 − 2 × (now mod period) / period|). Positions are rounded to whole pixels.
   - **Startle:**
     - Reach is 28 × (0.8 + 0.4r).
     - The reaction delay is 100 + 350(1−r) + random·120 + 100·distance/reach ms.
@@ -145,7 +149,7 @@ The pond at five times of day:
     - The koi first turns toward the flee direction in 100ms legs at its turn rate. Then it swims a straight leg for the remaining distance: at least 4px, and at least 300ms.
     - Every point is clamped so the fish's center stays 0.35 × its sprite size inside each edge.
   - **Rejoin:** after a 500ms pause, the koi scores 49 points on its loop. They start where it left the loop and are 250ms of clock apart. The score is distance + 45·|bearing − loop heading| + 18·|current heading − bearing|, in radians. It swims to the lowest-scoring point at cruising speed (turn legs, then a straight leg). Then it takes that point's clock and glides at rate 1.
-  - **Ripples:** each ring is a 1px-bordered circle. It grows from 2px to its size (ease-out) while fading from 85% to 0 (ease-in). It opens 34ms after it is added and is removed 450ms after it ends. At most 8 ripples exist at once.
+  - **Ripples:** each ring is a 1px-bordered circle. From its delay after the ripple is added, it grows from 2px to its size (ease-out) while fading from 85% to 0 (ease-in). The ripple is removed once its last ring has finished. At most 8 ripples exist at once.
 - **Daylight blend:**
   - The anchors are at hours 0 night, 4.5 night, 6 sunrise, 6.5 sunrise, 8 day, 12 day, 14 afternoon, 16 afternoon, 18 sunset, 19 sunset, 20.5 night and 24 night.
   - Between two anchors, the tint and the glow are each blended with smoothstep t:
@@ -158,8 +162,9 @@ The pond at five times of day:
   - the banks are 82×51 and 78×58 at zoom 1, cropped by their `viewBox` from 90×64 and 96×78 art (`8 13 82 51` and `0 0 78 58`);
   - the reeds are 49×63;
   - the pads are 17, 14, 12 and 12.
-- **Sprites:** `mods/koi/sprites/<fish>-<gait>[-left|-right]-<00..15>.gif`, 448 GIFs that `image()` plays natively.
-  - **Frames:** each GIF has 20 frames: two tail beats and one pectoral-fin stroke.
+- **Sprites:** `mods/koi/sprites/<fish>-<gait>[-left|-right]-<00..15>.png`, 448 PNG strips.
+  - **Frames:** each strip has 20 frames: two tail beats and one pectoral-fin stroke.
+  - **Layout:** the frames sit left to right, each `size` px square with a 2px transparent gap after it, so a strip is 20 × (size + 2) px wide. The mod shows one frame by clipping a `size` box and moving the strip left by frame × (size + 2). The gap keeps a neighbouring frame from bleeding in when the image is scaled.
   - **Gaits:**
     - `cruise`: effort .55, 76ms per frame.
     - `brisk` (fleeing): effort .68, 60ms per frame.
@@ -172,7 +177,7 @@ The pond at five times of day:
   2. It cuts out the two pectoral fins and rotates them about their roots.
   3. It shifts each pixel column onto a 64×54 canvas to make the tail beat and the bend.
   4. It scales by fish (kohaku .88, ogon .76, sanke .8, tancho .66, all × 0.55), then rotates to the 16 headings without smoothing. It adds the shadow and maps to a fixed 14-color palette: index 0 is transparent, and anything under 100/255 alpha becomes transparent.
-  5. It crops every sheet of a fish to the smallest square around the same center, then writes the GIFs and `sprites.js`.
+  5. It crops every sheet of a fish to the smallest square around the same center, then writes the PNG strips and `sprites.js`.
 - **Art:**
   - `water.svg` (128×128 texture);
   - `lily-bank.svg`, `lily-bank-right.svg` and `reeds.svg`;
@@ -183,17 +188,17 @@ The pond at five times of day:
 
 - **Copy, don't symlink:** copy `mods/koi/` into `~/.config/herdr-app/mods/`. With a symlinked mod folder, the JS loads and `herdr-app check` passes, but every `image()` renders blank.
 - **Files `check` writes:** `herdr-app check` writes `jsconfig.json` and `gpui-kit.d.ts` into the mod folder. They are gitignored here.
-- **Animate natively:** don't animate with a faster timer. Every `cx.notify()` redraws the whole window. The pond redraws about three times a second when idle; all motion in between is native transitions, loops and GIF playback.
-- **Preloading:** a GIF shows nothing until it has loaded. Without preloading, a koi blinks out for a frame on each turn, so the mod preloads the sprites it will need next:
+- **No native animation:** Herdr's docs say to animate with `.transition`, `.loop` and animated images rather than timers, but for the pond that costs more. While anything a mod animates natively is running, Herdr redraws the whole window, terminals included, at the display's full rate. With native animation Herdr used about 25% CPU with the pond shown against 12% with it hidden, and any one animation on its own cost nearly as much as all of them. A still pond cost about 14.5%. So the pond draws itself from one 33ms timer, about 30 redraws a second. In one session Herdr used about 21% CPU at 10 redraws a second, 30% at 30 and 33% at 60. Fewer redraws look choppy. Don't add a `.transition`, a `.loop` or an animated image back.
+- **Preloading:** a sprite shows nothing until it has loaded. Without preloading, a koi blinks out for a frame on each turn, so the mod preloads the sprites it will need next:
   - **What it loads:** headings within two slots of the current one, for the current gait and its bends, plus coast (a coasting fish preloads coast and cruise).
   - **Rate:** up to 16 new sprites a second.
   - **On a startle:** the whole turn is queued at once, for all three bends of the gait it is about to use.
   - **How:** each preloaded sprite is drawn as an invisible 1×1 `image()` for 600ms, and is never preloaded again once seen.
-- **Sprite centering:** sprites are positioned by their center, so each GIF canvas must stay centered on the fish. The crop keeps the center; an off-center crop makes koi jump when they turn.
+- **Sprite centering:** sprites are positioned by their center, so each frame must stay centered on the fish. The crop keeps the center; an off-center crop makes koi jump when they turn.
 - **Bend direction:** the `-right` sheets curve the tail to the fish's right, which is the inside of a clockwise turn on screen. Flip the sign and the tail flares outward, so the fish looks like it turns the other way.
 - **Click targets:** clicks and the feeding ring use where a koi is *drawn*, interpolated along its current move. They don't use the move's end point, which can be tens of pixels away while fleeing.
 - **Size before first layout:** the pond assumes 252×112 until its first size report. If that report is a different size, the loops are rebuilt at once. After that, a resize redraws the banks, reeds and pads at the new size right away, but the koi keep their old loops until no size change has come for 150ms. Then the loops are rebuilt once and the koi are placed at their current point without skipping ahead. Rebuilding on every step of a sidebar drag stutters the window. Fleeing koi finish their flee first.
-- **Zoom:** at a zoom other than 100%, `on_size_change` reports the pond's size multiplied by the zoom, and `loop()` takes `left`/`top` values in zoomed pixels. `.left()`, `.top()` and sizes are scaled by Herdr. The mod divides the reported size by `settings().zoom` and multiplies the pads' bob and the petal's drift by it. Without that, at 200% the bottom-right bank, the reeds and half of each koi loop fall outside the pond, and the bottom pads float up to its middle.
+- **Zoom:** at a zoom other than 100%, `on_size_change` reports the pond's size multiplied by the zoom, while `.left()`, `.top()` and sizes are scaled by Herdr. The mod divides the reported size by `settings().zoom`. Without that, at 200% the bottom-right bank, the reeds and half of each koi loop fall outside the pond. (`.loop()` takes `left`/`top` in zoomed pixels, another reason the pond no longer uses it.)
 - **Rounded corners:** `.overflow_hidden()` clips to a plain rectangle, not to `.rounded()`, so anything that reaches a corner fills it square. The mod keeps every layer inside the 10px curve:
   - **Texture:** drawn in three clipped strips that avoid the four 10×10 corner squares. Each corner square gets one tile aligned to that corner and rounded there.
   - **Banks:** cropped so each image's own corner is the pond's corner, then rounded there with `.rounded_tl` / `.rounded_br`.
@@ -206,7 +211,7 @@ The pond at five times of day:
   - under 120px wide: only tancho, and no decor;
   - 120–319px: three koi;
   - 320px and up (a sidebar of 336px or more): four koi.
-- **Memory:** if every sheet of every fish gets loaded, the decoded frames take about 33 MB.
+- **Memory:** if every sheet of every fish gets loaded, the decoded strips take about 35 MB.
 - **Nothing shows after copying:** with `place: none`, copying `mods/koi/` adds no block. The pond appears once the shown layout has a `koi` block.
 - **Shipped layouts are read-only:** don't add the block to Herdr's `main.json` itself. The next start moves the edited file to `main-edited` and restores Herdr's version. Clone `main` and edit the clone.
 - **Other spots:** the pond fills whatever block holds it and its loops scale, but the art is drawn for about 252×112. In a much bigger block the banks stay in their corners with open water between.

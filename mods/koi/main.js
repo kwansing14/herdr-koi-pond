@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { theme, settings, window } from "herdr";
-import { HEADINGS, SPRITES } from "./sprites.js";
+import { HEADINGS, FRAMES, GAP, FRAME_MS, SPRITES } from "./sprites.js";
 
 const art = (name) => `mods/koi/${name}`;
 const ZOOM = 0.55;
@@ -9,6 +9,7 @@ const TAU = Math.PI * 2;
 
 const LOOP = 32000;
 const STEP = 1000;
+const FRAME_TICK = 33;
 const REACH = 28;
 const EDGE = 0.35;
 const FLEE = [14, 26];
@@ -140,7 +141,18 @@ const pose = (path, fish, u, compact) => {
 
 const slot = (heading) => wrap(Math.round(heading / SLOT_ANGLE), HEADINGS);
 
-const toSlotEdge = (face, direction) => SLOT_ANGLE / 2 + direction * (Math.round(face / SLOT_ANGLE) * SLOT_ANGLE - face);
+const easeIn = (t) => t * t;
+const easeOut = (t) => 1 - (1 - t) * (1 - t);
+const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2);
+
+const progress = (now, since, duration) => Math.min(1, Math.max(0, (now - since) / duration));
+
+const swing = (now, from, to, period) => {
+  const t = wrap(now, period) / period;
+  return from + (to - from) * easeInOut(1 - Math.abs(1 - 2 * t));
+};
+
+const rippleLife = (kind) => RIPPLES[kind].duration + Math.max(...RIPPLES[kind].rings.map(([, , delay]) => delay));
 
 const sideOf = (turn) => {
   if (turn > 0) return "right";
@@ -157,7 +169,7 @@ class Koi {
 
   drawn(now) {
     if (!this.from) return [this.x, this.y];
-    const t = Math.min(1, Math.max(0, (now - this.since) / this.motion.duration));
+    const t = progress(now, this.since, this.duration);
     return [this.from[0] + (this.x - this.from[0]) * t, this.from[1] + (this.y - this.from[1]) * t];
   }
 
@@ -166,39 +178,39 @@ class Koi {
     return this.face + Math.max(-reach, Math.min(reach, angleTo(this.face, this.heading)));
   }
 
-  bendFollowsLag() {
-    return this.gait !== "coast" && Math.abs(this.turning) <= BEND_ABOVE;
-  }
-
   bend(now) {
     if (this.gait === "coast") return null;
-    if (!this.bendFollowsLag()) return sideOf(this.turning);
+    if (Math.abs(this.turning) > BEND_ABOVE) return sideOf(this.turning);
     const lag = angleTo(this.facing(now), this.heading);
     if (Math.abs(lag) <= BEND_LAG) return null;
     return sideOf(lag);
   }
 
-  untilTurn(now) {
-    const face = this.facing(now);
-    const lag = angleTo(face, this.heading);
-    const remaining = Math.abs(lag);
-    const changes = [toSlotEdge(face, Math.sign(lag))];
-    if (this.bendFollowsLag()) changes.push(remaining - BEND_LAG);
-    const ahead = changes.filter((angle) => angle >= 0 && angle < remaining);
-    if (!ahead.length) return Infinity;
-    return Math.min(...ahead) / this.turnSpeed;
+  shade(now) {
+    return this.fadeFrom + (this.opacity - this.fadeFrom) * easeInOut(progress(now, this.fadeSince, this.depthMs));
+  }
+
+  tailFrame(now) {
+    this.tail += Math.max(0, now - this.tailAt) / FRAME_MS[this.gait];
+    this.tailAt = now;
+    return wrap(Math.floor(this.tail), FRAMES);
+  }
+
+  sink(depth, ms, last, now) {
+    const fadeFrom = this.shade(now);
+    Object.assign(this, { fadeFrom, fadeSince: now, depth, opacity: between(DEPTHS[depth].opacity), depthMs: ms, depthUntil: now + ms + between(last) });
   }
 
   move({ x, y, heading, duration }, now) {
     const from = this.x === undefined ? [x, y] : this.drawn(now);
     const face = this.face === undefined ? heading : this.facing(now);
     const turning = this.heading === undefined ? 0 : angleTo(this.heading, heading) / (duration / 1000);
-    Object.assign(this, { from, since: now, x, y, heading, turning, face, faceSince: now, motion: { duration, easing: "linear" } });
+    Object.assign(this, { from, since: now, x, y, heading, turning, face, faceSince: now, duration });
   }
 }
 
 const sheet = (name, gait, bend, index) =>
-  art(`sprites/${name}-${gait}${bend ? `-${bend}` : ""}-${String(wrap(index, HEADINGS)).padStart(2, "0")}.gif`);
+  art(`sprites/${name}-${gait}${bend ? `-${bend}` : ""}-${String(wrap(index, HEADINGS)).padStart(2, "0")}.png`);
 
 const sprite = (name, gait, heading, bend) => sheet(name, gait, bend, slot(heading));
 
@@ -283,7 +295,6 @@ export default class KoiPond extends View {
     this.size = { width: 252, height: 112 };
     this.loopSize = this.size;
     this.ripples = [];
-    this.seq = 0;
     this.koi = {};
     this.paths = {};
     this.seen = new Set();
@@ -291,27 +302,29 @@ export default class KoiPond extends View {
     this.budget = WARM_PER_TICK;
     this.measured = false;
     this.lastSwim = Date.now();
-    this.swimming = null;
-    this.turnTimer = null;
+    this.ticking = null;
     this.resizeTimer = null;
     this.regroup();
-    this.startSwimming(cx);
+    this.startTicking(cx);
   }
 
-  startSwimming(cx) {
-    if (this.swimming) return;
-    this.swimming = cx.timer.every(STEP, (cx) => this.tick(cx));
+  startTicking(cx) {
+    if (this.ticking) return;
+    this.ticking = cx.timer.every(FRAME_TICK, (cx) => this.tick(cx));
   }
 
   tick(cx) {
     if (!window()?.visible) {
-      this.swimming.cancel();
-      this.swimming = null;
+      this.ticking.cancel();
+      this.ticking = null;
       return;
     }
-    this.lastSwim = Date.now();
-    this.swim(cx);
-    this.redrawOnTurn(cx);
+    const now = Date.now();
+    this.ripples = this.ripples.filter((ripple) => now - ripple.born < rippleLife(ripple.kind));
+    if (now - this.lastSwim >= STEP - FRAME_TICK / 2) {
+      this.lastSwim = now;
+      this.swim();
+    }
     cx.notify();
   }
 
@@ -346,11 +359,13 @@ export default class KoiPond extends View {
   hatch(fish, now) {
     const depth = DEPTHS.shallow;
     const turnStep = TURN_PER_STEP * (0.75 + 0.5 * fish.temper.agility);
+    const opacity = between(depth.opacity);
     return new Koi({
       hold: 0, clock: now, rate: 1, turning: 0,
       turnStep, turnSpeed: turnStep / TURN_STEP,
+      tail: fish.phase * FRAMES, tailAt: now,
       mood: "glide", moodUntil: now + between(MOODS.glide.last),
-      depth: "shallow", opacity: between(depth.opacity), depthMs: between(DIVE), depthUntil: now + between(depth.last),
+      depth: "shallow", opacity, fadeFrom: opacity, fadeSince: now, depthMs: between(DIVE), depthUntil: now + between(depth.last),
       gulpAt: now + between(GULP),
     });
   }
@@ -366,17 +381,13 @@ export default class KoiPond extends View {
     Object.assign(koi, { mood: next, moodUntil: now + between(MOODS[next].last) * stretch });
   }
 
-  sink(koi, depth, ms, last, now) {
-    Object.assign(koi, { depth, opacity: between(DEPTHS[depth].opacity), depthMs: ms, depthUntil: now + ms + between(last) });
-  }
-
   drift(koi, now) {
     if (now < koi.depthUntil) return;
     const depth = koi.depth === "shallow" ? "deep" : "shallow";
-    this.sink(koi, depth, between(DIVE), DEPTHS[depth].last, now);
+    koi.sink(depth, between(DIVE), DEPTHS[depth].last, now);
   }
 
-  gulp(fish, koi, now, cx) {
+  gulp(fish, koi, now) {
     if (now < koi.gulpAt) return;
     if (koi.depth !== "shallow" || koi.hold > now) {
       koi.gulpAt = now + between(GULP_RETRY);
@@ -385,7 +396,7 @@ export default class KoiPond extends View {
     const { head } = SPRITES[fish.name];
     const [x, y] = koi.drawn(now);
     const face = koi.facing(now);
-    this.ripple("gulp", x + Math.cos(face) * head, y + Math.sin(face) * head, cx);
+    this.ripple("gulp", x + Math.cos(face) * head, y + Math.sin(face) * head);
     koi.gulpAt = now + between(GULP);
   }
 
@@ -440,24 +451,20 @@ export default class KoiPond extends View {
     this.measured = true;
     if (sameSize(size, this.size)) return;
     this.size = size;
-    if (first) this.rebuild(cx);
+    if (first) this.rebuild();
     else this.rebuildLater(cx);
     this.refresh(cx);
   }
 
   rebuildLater(cx) {
     this.resizeTimer?.cancel();
-    this.resizeTimer = cx.timer.after(RESIZE_DELAY, (cx) => {
-      this.rebuild(cx);
-      this.refresh(cx);
-    });
+    this.resizeTimer = cx.timer.after(RESIZE_DELAY, () => this.rebuild());
   }
 
-  rebuild(cx) {
+  rebuild() {
     this.loopSize = this.size;
     this.paths = {};
     this.regroup();
-    this.redrawOnTurn(cx);
   }
 
   regroup() {
@@ -469,7 +476,7 @@ export default class KoiPond extends View {
     }
   }
 
-  swim(cx) {
+  swim() {
     const pond = this.pond();
     const now = Date.now();
     this.ripen(now);
@@ -481,23 +488,8 @@ export default class KoiPond extends View {
       koi.rate += (MOODS[koi.mood].rate - koi.rate) * EASE_RATE;
       koi.clock += STEP * koi.rate * fish.temper.pace;
       this.place(fish, koi, pond, now);
-      this.gulp(fish, koi, now, cx);
+      this.gulp(fish, koi, now);
     }
-  }
-
-  redrawOnTurn(cx) {
-    this.turnTimer?.cancel();
-    this.turnTimer = null;
-    const now = Date.now();
-    const school = this.pond().school.map((fish) => this.koi[fish.name]).filter(Boolean);
-    const wait = Math.min(...school.map((koi) => koi.untilTurn(now)));
-    if (wait === Infinity) return;
-    const due = this.lastSwim + Math.ceil((now + wait + 1 - this.lastSwim) / TURN_STEP) * TURN_STEP;
-    this.turnTimer = cx.timer.after(Math.max(1, Math.round(due - now)), (cx) => {
-      if (!window()?.visible) return;
-      cx.notify();
-      this.redrawOnTurn(cx);
-    });
   }
 
   bounds(fish) {
@@ -529,8 +521,6 @@ export default class KoiPond extends View {
       return;
     }
     koi.move(leg, Date.now());
-    this.redrawOnTurn(cx);
-    this.refresh(cx);
     cx.timer.after(leg.duration, (cx) => this.follow(koi, token, rest, cx, done));
   }
 
@@ -548,7 +538,7 @@ export default class KoiPond extends View {
       const token = (koi.token ?? 0) + 1;
       if (koi.hold <= now) koi.left = koi.clock;
       Object.assign(koi, { token, hold: Infinity });
-      this.sink(koi, "deep", STARTLE_DIVE, STARTLE_DEEP, now);
+      koi.sink("deep", STARTLE_DIVE, STARTLE_DEEP, now);
       const flee = dist < 1 ? koi.heading : Math.atan2(fy - y, fx - x);
       this.prepare(fish, koi.facing(now), flee, "brisk");
       this.need(sprite(fish.name, "cruise", flee, null), true);
@@ -568,8 +558,6 @@ export default class KoiPond extends View {
           koi.gait = "cruise";
           const best = this.plan(fish, koi);
           this.prepare(fish, koi.heading, Math.atan2(best.y - koi.y, best.x - koi.x), "cruise");
-          this.redrawOnTurn(cx);
-          this.refresh(cx);
           cx.timer.after(LINGER, (cx) => {
             if (koi.token === token) this.rejoin(fish, koi, token, cx, best);
           });
@@ -601,59 +589,47 @@ export default class KoiPond extends View {
     });
   }
 
-  ripple(kind, x, y, cx) {
-    const ripple = { id: ++this.seq, kind, x: Math.round(x), y: Math.round(y), open: false };
+  ripple(kind, x, y) {
+    const ripple = { kind, x: Math.round(x), y: Math.round(y), born: Date.now() };
     this.ripples = [...this.ripples.slice(-7), ripple];
-    this.refresh(cx);
-    cx.timer.after(34, (cx) => {
-      ripple.open = true;
-      this.refresh(cx);
-    });
-    cx.timer.after(RIPPLES[kind].duration + 450, (cx) => {
-      this.ripples = this.ripples.filter((r) => r !== ripple);
-      this.refresh(cx);
-    });
   }
 
   splash(event, cx) {
     const point = event.local_position;
     if (!point) return;
-    this.ripple("splash", point.x, point.y, cx);
+    this.ripple("splash", point.x, point.y);
     this.scatter(point.x, point.y, cx);
+    this.refresh(cx);
   }
 
-  ring(ripple, [tag, size, delay], color) {
+  ring(ripple, [, size, delay], color, now) {
     const half = Math.ceil(size / 2);
-    const motion = { duration: RIPPLES[ripple.kind].duration, delay, easing: "ease-out" };
+    const t = progress(now, ripple.born + delay, RIPPLES[ripple.kind].duration);
+    const width = Math.round(2 + (size - 2) * easeOut(t));
     return div().absolute().left(ripple.x - half).top(ripple.y - half).size(half * 2)
       .flex().items_center().justify_center()
-      .child(div().id(`ripple${ripple.id}-${tag}`).rounded(half).border(1).border_color(color)
-        .w(ripple.open ? size : 2).h(ripple.open ? size : 2).opacity(ripple.open ? 0 : 0.85)
-        .transition("width", motion).transition("height", motion)
-        .transition("opacity", { ...motion, easing: "ease-in" }));
+      .child(div().rounded(half).border(1).border_color(color).size(width).opacity(0.85 * (1 - easeIn(t))));
   }
 
-  fish(fish) {
+  fish(fish, now) {
     const koi = this.koi[fish.name];
     if (!koi) return null;
     const { size } = SPRITES[fish.name];
-    const now = Date.now();
     const path = sprite(fish.name, koi.gait, koi.facing(now), koi.bend(now));
     this.seen.add(path);
-    return div().id(`koi-${fish.name}`).absolute()
-      .left(Math.round(koi.x - size / 2)).top(Math.round(koi.y - size / 2)).size(size)
-      .opacity(koi.opacity).transition("opacity", { duration: Math.round(koi.depthMs), easing: "ease-in-out" })
-      .transition("left", koi.motion).transition("top", koi.motion)
-      .child(image(path).size(size));
+    const [x, y] = koi.drawn(now);
+    const stride = size + GAP;
+    return div().absolute().left(Math.round(x - size / 2)).top(Math.round(y - size / 2)).size(size)
+      .overflow_hidden().opacity(koi.shade(now))
+      .child(image(path).absolute().left(-koi.tailFrame(now) * stride).top(0).w(FRAMES * stride).h(size));
   }
 
   render(cx) {
-    if (window()?.visible) this.startSwimming(cx);
+    if (window()?.visible) this.startTicking(cx);
+    const now = Date.now();
     const t = theme();
     const water = settings()?.dark === false ? WATER.light : WATER.dark;
-    const scale = Number(settings()?.zoom) || 1;
     const { w, h, compact: narrow } = this.pond(this.size);
-    const key = `${w}x${h}`;
     const pads = narrow ? [] : [
       ["lily.svg", z(17), z(7), h - z(22), 9100],
       ["lily.svg", z(14), z(22), h - z(12), 7300],
@@ -667,23 +643,22 @@ export default class KoiPond extends View {
       .on_mouse_down("left", (event, cx) => this.splash(event, cx))
       .children([...this.warm.keys()].map((path) => image(path).absolute().size(1).opacity(0)))
       .children(texture(w, h, water.texture))
-      .children(this.pond().school.map((fish) => this.fish(fish)).filter(Boolean))
-      .children(narrow ? [] : GLINTS.map(([fx, fy, len, period], i) =>
-        div().id(`${key}-glint${i}`).absolute().left(Math.round(fx * w)).top(Math.round(fy * h)).w(Math.max(2, z(len))).h(1)
-          .bg(water.glint).loop("opacity", { from: 0.04, to: 0.28, period })))
+      .children(this.pond().school.map((fish) => this.fish(fish, now)).filter(Boolean))
+      .children(narrow ? [] : GLINTS.map(([fx, fy, len, period]) =>
+        div().absolute().left(Math.round(fx * w)).top(Math.round(fy * h)).w(Math.max(2, z(len))).h(1)
+          .bg(water.glint).opacity(swing(now, 0.04, 0.28, period))))
       .when(!narrow, (el) => el
         .child(image(art("reeds.svg")).absolute().left(w - z(39)).top(h - z(89)).w(z(49)).h(z(63)))
         .child(image(art("lily-bank.svg")).absolute().left(0).top(0).w(z(82)).h(z(51)).rounded_tl(radius(w, h)))
         .child(image(art("lily-bank-right.svg")).absolute().left(w - z(78)).top(h - z(58)).w(z(78)).h(z(58)).rounded_br(radius(w, h))))
-      .children(pads.map(([file, size, x, y, period], i) =>
-        image(art(file)).id(`${key}-pad${i}`).absolute().left(x).top(y).size(size)
-          .loop("top", { from: y * scale, to: (y + 1) * scale, period })))
+      .children(pads.map(([file, size, x, y, period]) =>
+        image(art(file)).absolute().left(x).top(Math.round(swing(now, y, y + 1, period))).size(size)))
       .when(!narrow, (el) => el.child(
-        div().id(`${key}-petal`).absolute().w(2).h(2).bg("#d4e8bd").opacity(0.7)
-          .loop("left", { from: Math.round(w * 0.12) * scale, to: Math.round(w * 0.86) * scale, period: 43000 })
-          .loop("top", { from: Math.round(h * 0.16) * scale, to: Math.round(h * 0.72) * scale, period: 27000 })))
-      .children(sunlight(w, h, new Date()))
-      .children(this.ripples.flatMap((ripple) => RIPPLES[ripple.kind].rings.map((spec) => this.ring(ripple, spec, water.ripple))))
+        div().absolute().w(2).h(2).bg("#d4e8bd").opacity(0.7)
+          .left(Math.round(swing(now, w * 0.12, w * 0.86, 43000)))
+          .top(Math.round(swing(now, h * 0.16, h * 0.72, 27000)))))
+      .children(sunlight(w, h, new Date(now)))
+      .children(this.ripples.flatMap((ripple) => RIPPLES[ripple.kind].rings.map((spec) => this.ring(ripple, spec, water.ripple, now))))
       .child(div().absolute().left(0).top(0).size_full().rounded(ROUND).border(1).border_color(t.border));
   }
 }

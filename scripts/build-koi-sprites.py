@@ -14,6 +14,7 @@ TAU = math.tau
 ZOOM = .55
 HEADINGS = 16
 FRAMES = 20
+GAP = 2
 GAITS = {'cruise': (.55, 76), 'brisk': (.68, 60), 'coast': (.18, 118)}
 BENDS = {'cruise': True, 'brisk': True, 'coast': False}
 BEND = .42
@@ -109,6 +110,15 @@ def tight(size, frames):
     return (center - reach, center - reach, center + reach, center + reach)
 
 
+def strip(frames):
+    width, height = frames[0].size
+    sheet = Image.new('P', (FRAMES*(width+GAP), height))
+    sheet.putpalette(frames[0].getpalette())
+    for i, f in enumerate(frames):
+        sheet.paste(f, (i*(width+GAP), 0))
+    return sheet
+
+
 def build():
     palette = Image.new('P', (1, 1))
     colors = [int(c[i:i+2], 16) for c in PALETTE for i in [1, 3, 5]]
@@ -130,16 +140,18 @@ def build():
                 for h in range(HEADINGS):
                     heading = TAU*h/HEADINGS
                     frames = [indexed(frame(p, heading, size), palette) for p in poses]
-                    sheets[f"{fish['name']}-{gait}{suffix}-{h:02d}.gif"] = (frames, ms)
-        box = tight(size, [f for frames, _ in sheets.values() for f in frames])
-        for name, (frames, ms) in sheets.items():
-            frames = [f.crop(box) for f in frames]
+                    sheets[f"{fish['name']}-{gait}{suffix}-{h:02d}.png"] = frames
+        box = tight(size, [f for frames in sheets.values() for f in frames])
+        for name, frames in sheets.items():
             path = OUT / name
-            frames[0].save(path, save_all=True, append_images=frames[1:], duration=ms, loop=0, disposal=2, transparency=0, optimize=True)
+            strip([f.crop(box) for f in frames]).save(path, transparency=0, optimize=True)
             total += path.stat().st_size
             count += 1
         manifest.append(f"  {fish['name']}: {{ size: {box[2] - box[0]}, head: {round(HEAD*scale_of(fish))} }},")
-    MANIFEST.write_text(f"export const HEADINGS = {HEADINGS};\nexport const SPRITES = {{\n" + "\n".join(manifest) + "\n};\n")
+    pace = ", ".join(f"{gait}: {ms}" for gait, (_, ms) in GAITS.items())
+    MANIFEST.write_text(
+        f"export const HEADINGS = {HEADINGS};\nexport const FRAMES = {FRAMES};\nexport const GAP = {GAP};\n"
+        f"export const FRAME_MS = {{ {pace} }};\nexport const SPRITES = {{\n" + "\n".join(manifest) + "\n};\n")
     print(f'{count} sprites, {total:,} bytes')
 
 

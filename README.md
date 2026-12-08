@@ -50,7 +50,7 @@ The `koi` mod runs no programs, reads no files outside its folder, keeps no stat
 ## What's here
 
 - `mods/koi/`: the pond mod, its SVG art and 448 pre-built koi sprites.
-- `scripts/build-koi-sprites.py`: rebuilds `mods/koi/sprites/` and `mods/koi/sprites.js` from the `koi-*.svg` layers. Needs Python 3, Pillow and `rsvg-convert` (librsvg). Run `python3 scripts/build-koi-sprites.py`; it reports `448 sprites` when done.
+- `scripts/build-koi-sprites.py`: rebuilds `mods/koi/sprites/` and `mods/koi/sprites.js` from the `koi-*.svg` layers. Needs Python 3, Pillow with WebP support and `rsvg-convert` (librsvg). Run `python3 scripts/build-koi-sprites.py`; it reports `448 sprites` when done.
 - `previews/`: the pond at five times of day.
 - `RECIPE.md`: the full brief another agent can rebuild the mod from.
 

@@ -162,7 +162,7 @@ The pond at five times of day:
   - the banks are 82×51 and 78×58 at zoom 1, cropped by their `viewBox` from 90×64 and 96×78 art (`8 13 82 51` and `0 0 78 58`);
   - the reeds are 49×63;
   - the pads are 17, 14, 12 and 12.
-- **Sprites:** `mods/koi/sprites/<fish>-<gait>[-left|-right]-<00..15>.png`, 448 PNG strips.
+- **Sprites:** `mods/koi/sprites/<fish>-<gait>[-left|-right]-<00..15>.webp`, 448 lossless WebP strips, about 385 KB in all. WebP is half the size of the same strips as PNG; lossy WebP is larger.
   - **Frames:** each strip has 20 frames: two tail beats and one pectoral-fin stroke.
   - **Layout:** the frames sit left to right, each `size` px square with a 2px transparent gap after it, so a strip is 20 × (size + 2) px wide. The mod shows one frame by clipping a `size` box and moving the strip left by frame × (size + 2). The gap keeps a neighbouring frame from bleeding in when the image is scaled.
   - **Gaits:**
@@ -172,12 +172,12 @@ The pond at five times of day:
     - `cruise` and `brisk` also have left and right bend sheets.
   - **Count:** 7 sheets × 16 headings × 4 fish = 448.
   - **Headings:** the 16 headings are 22.5° apart, with 00 pointing right and 04 pointing down.
-- **Sprite build:** `scripts/build-koi-sprites.py` (Python 3, Pillow, `rsvg-convert`).
+- **Sprite build:** `scripts/build-koi-sprites.py` (Python 3, Pillow with WebP support, `rsvg-convert`).
   1. It stacks the white-filled layers `koi-body`, `koi-shade`, the marks (`koi-hi`, `koi-sumi`, `koi-tancho`), `koi-light` and `koi-eye`, recoloring each from `#fff`. It renders them at 52×34 from viewBox `24 5 52 34`.
   2. It cuts out the two pectoral fins and rotates them about their roots.
   3. It shifts each pixel column onto a 64×54 canvas to make the tail beat and the bend.
   4. It scales by fish (kohaku .88, ogon .76, sanke .8, tancho .66, all × 0.55), then rotates to the 16 headings without smoothing. It adds the shadow and maps to a fixed 14-color palette: index 0 is transparent, and anything under 100/255 alpha becomes transparent.
-  5. It crops every sheet of a fish to the smallest square around the same center, then writes the PNG strips and `sprites.js`.
+  5. It crops every sheet of a fish to the smallest square around the same center, then writes the lossless WebP strips and `sprites.js`.
 - **Art:**
   - `water.svg` (128×128 texture);
   - `lily-bank.svg`, `lily-bank-right.svg` and `reeds.svg`;

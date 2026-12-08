@@ -210,7 +210,7 @@ class Koi {
 }
 
 const sheet = (name, gait, bend, index) =>
-  art(`sprites/${name}-${gait}${bend ? `-${bend}` : ""}-${String(wrap(index, HEADINGS)).padStart(2, "0")}.png`);
+  art(`sprites/${name}-${gait}${bend ? `-${bend}` : ""}-${String(wrap(index, HEADINGS)).padStart(2, "0")}.webp`);
 
 const sprite = (name, gait, heading, bend) => sheet(name, gait, bend, slot(heading));
 

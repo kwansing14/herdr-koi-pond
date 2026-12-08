@@ -116,7 +116,8 @@ def strip(frames):
     sheet.putpalette(frames[0].getpalette())
     for i, f in enumerate(frames):
         sheet.paste(f, (i*(width+GAP), 0))
-    return sheet
+    sheet.info['transparency'] = 0
+    return sheet.convert('RGBA')
 
 
 def build():
@@ -140,11 +141,11 @@ def build():
                 for h in range(HEADINGS):
                     heading = TAU*h/HEADINGS
                     frames = [indexed(frame(p, heading, size), palette) for p in poses]
-                    sheets[f"{fish['name']}-{gait}{suffix}-{h:02d}.png"] = frames
+                    sheets[f"{fish['name']}-{gait}{suffix}-{h:02d}.webp"] = frames
         box = tight(size, [f for frames in sheets.values() for f in frames])
         for name, frames in sheets.items():
             path = OUT / name
-            strip([f.crop(box) for f in frames]).save(path, transparency=0, optimize=True)
+            strip([f.crop(box) for f in frames]).save(path, lossless=True, method=6)
             total += path.stat().st_size
             count += 1
         manifest.append(f"  {fish['name']}: {{ size: {box[2] - box[0]}, head: {round(HEAD*scale_of(fish))} }},")

@@ -97,18 +97,19 @@ The pond at five times of day:
 - **Mod `koi`:**
   - **Files:**
     - `mod.json`: `{"place":"none"}`.
-    - `main.js`: one `View`.
+    - `main.js`: one `View`, the pond, and a `Koi` class for each fish's own state: where it is drawn, its facing and bend, when it next turns, and its moves.
     - `sprites.js`: generated. It holds `HEADINGS` (16) and each fish's sprite `size` and `head` (mouth offset): kohaku 34/9, ogon 30/8, sanke 30/8, tancho 26/7.
   - **API used:**
-    - `herdr`: only `theme().border`, `settings().dark` and `settings().zoom`. It runs no commands.
+    - `herdr`: only `theme().border`, `settings().dark`, `settings().zoom` and `window()?.visible`. It runs no commands.
     - JS: `Date` for the local hour.
-    - `gpui-kit`: `div` and `image`; `.overflow_hidden`, `.rounded` and `.rounded_tl`/`_tr`/`_bl`/`_br`; `.transition` (left, top, opacity, width, height); `.loop` (opacity, left, top); `.on_size_change`; `.on_mouse_down("left")` with `event.local_position`; `cx.timer.every` and `cx.timer.after`.
+    - `gpui-kit`: `div` and `image`; `.overflow_hidden`, `.rounded` and `.rounded_tl`/`_tr`/`_bl`/`_br`; `.transition` (left, top, opacity, width, height); `.loop` (opacity, left, top); `.on_size_change`; `.on_mouse_down("left")` with `event.local_position`; `cx.timer.every` and `cx.timer.after`, and `.cancel()` on the tasks they return.
   - **What it doesn't do:** it runs no programs, reads no files, keeps no state and opens no network connections.
 - **Ticks:**
   - **Swim tick:** every 1000ms the script moves each koi to its next point on the loop. A 1000ms linear `transition` on `left`/`top` carries it there natively.
-  - **Facing tick:** every 100ms a cheap check turns each sprite. It redraws only when a fish's direction slot or bend changes.
+  - **Hidden window:** the first swim tick that finds `window()?.visible` false cancels its timer, so the koi hold still. `render` starts it again when the window is visible. While hidden no timer redraws: every `cx.notify()` is skipped. A startle or ripple already under way runs its remaining timers but doesn't redraw.
+  - **Facing timer:** the facing is worked out from the time, not stepped by a tick. After each move the script works out when the next fish will change direction slot or bend, and sets one `cx.timer.after` for the first 100ms mark (counted from the swim tick) after that. Setting a new one cancels the last. It redraws then and sets the next one. Nothing wakes while no fish is turning, and it doesn't set another while the window is hidden.
   - **Startle:** flees and returns run as chains of `cx.timer.after` legs.
-- **Loops:** a closed Catmull-Rom spline through route points, given as fractions of the pond's width and height. The spline is sampled 1600 times, then resampled evenly by arc length plus 9px per radian of turning. The extra length in bends is what slows a koi there.
+- **Loops:** a closed Catmull-Rom spline through route points, given as fractions of the pond's width and height. The spline is sampled 400 times, then resampled evenly by arc length plus 9px per radian of turning. The extra length in bends is what slows a koi there. 400 points land within 0.3px of 1600 at every pond size tried, up to 600×200, and cost a quarter as much to build.
   - kohaku: `.18,.55 .29,.30 .52,.24 .76,.34 .83,.53 .65,.72 .40,.77 .20,.71`
   - ogon: `.23,.50 .37,.36 .59,.39 .77,.28 .85,.47 .70,.62 .47,.65 .27,.77 .16,.65`
   - sanke: `.20,.39 .40,.22 .65,.25 .80,.42 .72,.61 .52,.54 .35,.71 .18,.65`
@@ -134,7 +135,7 @@ The pond at five times of day:
     - after hover: glide .7, coast .3.
 
     Each weight is multiplied by glide 1.4−L, coast 0.6+L, or hover 0.4+1.2L. The length drawn from the mood's range is multiplied by 1.3−0.6L for glide, or 0.7+0.6L for coast and hover. Each tick, rate += (mood rate − rate) × 0.7. The gait is `coast` when the rate is below 0.6, else `cruise`.
-  - **Facing:** every 100ms, the facing moves toward the target heading by at most 150°/s × (0.75 + 0.5·agility). The bend is `right` or `left` when the current move turns faster than 0.45 rad/s, or else when the facing lags the heading by more than 0.3 rad. There is no bend while coasting. A positive turn (clockwise on screen, where y grows downward) is `right`.
+  - **Facing:** the facing turns toward the target heading at 150°/s × (0.75 + 0.5·agility) and stops when it gets there. The bend is `right` or `left` when the current move turns faster than 0.45 rad/s, or else when the facing lags the heading by more than 0.3 rad. There is no bend while coasting. A positive turn (clockwise on screen, where y grows downward) is `right`.
   - **Depth:** shallow and deep alternate. Each picks a random opacity in its range and holds it for a random time. The crossfade is a random 2000–4000ms, or 900ms when startled.
   - **Startle:**
     - Reach is 28 × (0.8 + 0.4r).
@@ -191,7 +192,7 @@ The pond at five times of day:
 - **Sprite centering:** sprites are positioned by their center, so each GIF canvas must stay centered on the fish. The crop keeps the center; an off-center crop makes koi jump when they turn.
 - **Bend direction:** the `-right` sheets curve the tail to the fish's right, which is the inside of a clockwise turn on screen. Flip the sign and the tail flares outward, so the fish looks like it turns the other way.
 - **Click targets:** clicks and the feeding ring use where a koi is *drawn*, interpolated along its current move. They don't use the move's end point, which can be tens of pixels away while fleeing.
-- **Size before first layout:** the pond assumes 252×112 until its first size report. On resize the loops are rebuilt and the koi are placed at their current point without skipping ahead. Fleeing koi finish their flee first.
+- **Size before first layout:** the pond assumes 252×112 until its first size report. If that report is a different size, the loops are rebuilt at once. After that, a resize redraws the banks, reeds and pads at the new size right away, but the koi keep their old loops until no size change has come for 150ms. Then the loops are rebuilt once and the koi are placed at their current point without skipping ahead. Rebuilding on every step of a sidebar drag stutters the window. Fleeing koi finish their flee first.
 - **Zoom:** at a zoom other than 100%, `on_size_change` reports the pond's size multiplied by the zoom, and `loop()` takes `left`/`top` values in zoomed pixels. `.left()`, `.top()` and sizes are scaled by Herdr. The mod divides the reported size by `settings().zoom` and multiplies the pads' bob and the petal's drift by it. Without that, at 200% the bottom-right bank, the reeds and half of each koi loop fall outside the pond, and the bottom pads float up to its middle.
 - **Rounded corners:** `.overflow_hidden()` clips to a plain rectangle, not to `.rounded()`, so anything that reaches a corner fills it square. The mod keeps every layer inside the 10px curve:
   - **Texture:** drawn in three clipped strips that avoid the four 10×10 corner squares. Each corner square gets one tile aligned to that corner and rounded there.

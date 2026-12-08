@@ -1,5 +1,5 @@
 import { View, div, image } from "gpui-kit";
-import { theme, settings } from "herdr";
+import { theme, settings, window } from "herdr";
 import { HEADINGS, SPRITES } from "./sprites.js";
 
 const art = (name) => `mods/koi/${name}`;
@@ -21,6 +21,9 @@ const REJOIN_LOOKAHEAD = 48;
 const TURN_RATE = 150;
 const TURN_STEP = 100;
 const TURN_PER_STEP = ((TURN_RATE * Math.PI) / 180) * (TURN_STEP / 1000);
+const SLOT_ANGLE = TAU / HEADINGS;
+const PATH_POINTS = 400;
+const RESIZE_DELAY = 150;
 
 const MOODS = {
   glide: { rate: 1, last: [4000, 10000], next: [["glide", 0.45], ["coast", 0.35], ["hover", 0.2]] },
@@ -84,19 +87,19 @@ const spline = (points, t) => {
 };
 
 const swimPath = (points) => {
-  const samples = Array.from({ length: 1601 }, (_, i) => spline(points, i / 1600));
+  const samples = Array.from({ length: PATH_POINTS + 1 }, (_, i) => spline(points, i / PATH_POINTS));
   const headings = samples.slice(1).map((b, i) => Math.atan2(b[1] - samples[i][1], b[0] - samples[i][0]));
   const lengths = [0];
-  for (let i = 0; i < 1600; i++) {
-    const before = headings[wrap(i - 1, 1600)];
+  for (let i = 0; i < PATH_POINTS; i++) {
+    const before = headings[wrap(i - 1, PATH_POINTS)];
     const turn = Math.atan2(Math.sin(headings[i] - before), Math.cos(headings[i] - before));
     const [a, b] = [samples[i], samples[i + 1]];
     lengths.push(lengths[i] + Math.hypot(b[0] - a[0], b[1] - a[1]) + 9 * Math.abs(turn));
   }
   const result = [];
   let index = 0;
-  for (let i = 0; i < 1600; i++) {
-    const target = (i / 1600) * lengths[1600];
+  for (let i = 0; i < PATH_POINTS; i++) {
+    const target = (i / PATH_POINTS) * lengths[PATH_POINTS];
     while (lengths[index + 1] < target) index++;
     const weight = (target - lengths[index]) / Math.max(0.0001, lengths[index + 1] - lengths[index]);
     result.push([0, 1].map((j) => samples[index][j] * (1 - weight) + samples[index + 1][j] * weight));
@@ -135,13 +138,64 @@ const pose = (path, fish, u, compact) => {
   return [x - Math.sin(heading) * drift, y + Math.cos(heading) * drift];
 };
 
-const drawn = (koi, now) => {
-  if (!koi.from) return [koi.x, koi.y];
-  const t = Math.min(1, Math.max(0, (now - koi.since) / koi.motion.duration));
-  return [koi.from[0] + (koi.x - koi.from[0]) * t, koi.from[1] + (koi.y - koi.from[1]) * t];
+const slot = (heading) => wrap(Math.round(heading / SLOT_ANGLE), HEADINGS);
+
+const toSlotEdge = (face, direction) => SLOT_ANGLE / 2 + direction * (Math.round(face / SLOT_ANGLE) * SLOT_ANGLE - face);
+
+const sideOf = (turn) => {
+  if (turn > 0) return "right";
+  if (turn < 0) return "left";
+  return null;
 };
 
-const slot = (heading) => wrap(Math.round(heading / (TAU / HEADINGS)), HEADINGS);
+const sameSize = (a, b) => Math.round(a.width) === Math.round(b.width) && Math.round(a.height) === Math.round(b.height);
+
+class Koi {
+  constructor(fields) {
+    Object.assign(this, fields);
+  }
+
+  drawn(now) {
+    if (!this.from) return [this.x, this.y];
+    const t = Math.min(1, Math.max(0, (now - this.since) / this.motion.duration));
+    return [this.from[0] + (this.x - this.from[0]) * t, this.from[1] + (this.y - this.from[1]) * t];
+  }
+
+  facing(now) {
+    const reach = this.turnSpeed * Math.max(0, now - this.faceSince);
+    return this.face + Math.max(-reach, Math.min(reach, angleTo(this.face, this.heading)));
+  }
+
+  bendFollowsLag() {
+    return this.gait !== "coast" && Math.abs(this.turning) <= BEND_ABOVE;
+  }
+
+  bend(now) {
+    if (this.gait === "coast") return null;
+    if (!this.bendFollowsLag()) return sideOf(this.turning);
+    const lag = angleTo(this.facing(now), this.heading);
+    if (Math.abs(lag) <= BEND_LAG) return null;
+    return sideOf(lag);
+  }
+
+  untilTurn(now) {
+    const face = this.facing(now);
+    const lag = angleTo(face, this.heading);
+    const remaining = Math.abs(lag);
+    const changes = [toSlotEdge(face, Math.sign(lag))];
+    if (this.bendFollowsLag()) changes.push(remaining - BEND_LAG);
+    const ahead = changes.filter((angle) => angle >= 0 && angle < remaining);
+    if (!ahead.length) return Infinity;
+    return Math.min(...ahead) / this.turnSpeed;
+  }
+
+  move({ x, y, heading, duration }, now) {
+    const from = this.x === undefined ? [x, y] : this.drawn(now);
+    const face = this.face === undefined ? heading : this.facing(now);
+    const turning = this.heading === undefined ? 0 : angleTo(this.heading, heading) / (duration / 1000);
+    Object.assign(this, { from, since: now, x, y, heading, turning, face, faceSince: now, motion: { duration, easing: "linear" } });
+  }
+}
 
 const sheet = (name, gait, bend, index) =>
   art(`sprites/${name}-${gait}${bend ? `-${bend}` : ""}-${String(wrap(index, HEADINGS)).padStart(2, "0")}.gif`);
@@ -227,6 +281,7 @@ const sunlight = (w, h, date) => {
 export default class KoiPond extends View {
   init(_props, cx) {
     this.size = { width: 252, height: 112 };
+    this.loopSize = this.size;
     this.ripples = [];
     this.seq = 0;
     this.koi = {};
@@ -234,18 +289,38 @@ export default class KoiPond extends View {
     this.seen = new Set();
     this.warm = new Map();
     this.budget = WARM_PER_TICK;
+    this.measured = false;
+    this.lastSwim = Date.now();
+    this.swimming = null;
+    this.turnTimer = null;
+    this.resizeTimer = null;
     this.regroup();
-    cx.timer.every(STEP, (cx) => {
-      this.swim(cx);
-      cx.notify();
-    });
-    cx.timer.every(TURN_STEP, (cx) => {
-      if (this.steer()) cx.notify();
-    });
+    this.startSwimming(cx);
   }
 
-  pond() {
-    const w = Math.round(this.size.width), h = Math.round(this.size.height);
+  startSwimming(cx) {
+    if (this.swimming) return;
+    this.swimming = cx.timer.every(STEP, (cx) => this.tick(cx));
+  }
+
+  tick(cx) {
+    if (!window()?.visible) {
+      this.swimming.cancel();
+      this.swimming = null;
+      return;
+    }
+    this.lastSwim = Date.now();
+    this.swim(cx);
+    this.redrawOnTurn(cx);
+    cx.notify();
+  }
+
+  refresh(cx) {
+    if (window()?.visible) cx.notify();
+  }
+
+  pond(size = this.loopSize) {
+    const w = Math.round(size.width), h = Math.round(size.height);
     const compact = w < 120;
     return { w, h, compact, school: compact ? [SCHOOL[3]] : SCHOOL.slice(0, w >= 320 ? 4 : 3) };
   }
@@ -270,13 +345,14 @@ export default class KoiPond extends View {
 
   hatch(fish, now) {
     const depth = DEPTHS.shallow;
-    return {
+    const turnStep = TURN_PER_STEP * (0.75 + 0.5 * fish.temper.agility);
+    return new Koi({
       hold: 0, clock: now, rate: 1, turning: 0,
-      turnStep: TURN_PER_STEP * (0.75 + 0.5 * fish.temper.agility),
+      turnStep, turnSpeed: turnStep / TURN_STEP,
       mood: "glide", moodUntil: now + between(MOODS.glide.last),
       depth: "shallow", opacity: between(depth.opacity), depthMs: between(DIVE), depthUntil: now + between(depth.last),
       gulpAt: now + between(GULP),
-    };
+    });
   }
 
   settle(fish, koi, now) {
@@ -307,8 +383,9 @@ export default class KoiPond extends View {
       return;
     }
     const { head } = SPRITES[fish.name];
-    const [x, y] = drawn(koi, now);
-    this.ripple("gulp", x + Math.cos(koi.face) * head, y + Math.sin(koi.face) * head, cx);
+    const [x, y] = koi.drawn(now);
+    const face = koi.facing(now);
+    this.ripple("gulp", x + Math.cos(face) * head, y + Math.sin(face) * head, cx);
     koi.gulpAt = now + between(GULP);
   }
 
@@ -330,8 +407,8 @@ export default class KoiPond extends View {
     this.budget = WARM_PER_TICK;
   }
 
-  anticipate(fish, koi) {
-    const here = slot(koi.face);
+  anticipate(fish, koi, now) {
+    const here = slot(koi.facing(now));
     const looks = koi.gait === "coast"
       ? [["coast", null], ["cruise", null]]
       : [[koi.gait, null], [koi.gait, "left"], [koi.gait, "right"], ["coast", null]];
@@ -342,25 +419,45 @@ export default class KoiPond extends View {
 
   prepare(fish, from, to, gait) {
     const start = slot(from);
-    const steps = Math.round(angleTo(from, to) / (TAU / HEADINGS));
+    const steps = Math.round(angleTo(from, to) / SLOT_ANGLE);
     const direction = Math.sign(steps) || 1;
     for (let i = -1; i <= Math.abs(steps) + 1; i++) {
       for (const bend of [null, "left", "right"]) this.need(sheet(fish.name, gait, bend, start + direction * i), true);
     }
   }
 
-  move(koi, { x, y, heading, duration }, now) {
-    const from = koi.x === undefined ? [x, y] : drawn(koi, now);
-    const turning = koi.heading === undefined ? 0 : angleTo(koi.heading, heading) / (duration / 1000);
-    Object.assign(koi, { from, since: now, x, y, heading, turning, motion: { duration, easing: "linear" } });
-  }
-
   place(fish, koi, pond, now) {
     const [x, y, heading] = this.poseAt(fish, pond, koi.clock);
-    this.move(koi, { x, y, heading, duration: STEP }, now);
+    koi.move({ x, y, heading, duration: STEP }, now);
     koi.gait = koi.rate < COAST_BELOW ? "coast" : "cruise";
-    koi.face ??= heading;
-    this.anticipate(fish, koi);
+    this.anticipate(fish, koi, now);
+  }
+
+  measure(raw, cx) {
+    const zoom = Number(settings()?.zoom) || 1;
+    const size = { width: raw.width / zoom, height: raw.height / zoom };
+    const first = !this.measured;
+    this.measured = true;
+    if (sameSize(size, this.size)) return;
+    this.size = size;
+    if (first) this.rebuild(cx);
+    else this.rebuildLater(cx);
+    this.refresh(cx);
+  }
+
+  rebuildLater(cx) {
+    this.resizeTimer?.cancel();
+    this.resizeTimer = cx.timer.after(RESIZE_DELAY, (cx) => {
+      this.rebuild(cx);
+      this.refresh(cx);
+    });
+  }
+
+  rebuild(cx) {
+    this.loopSize = this.size;
+    this.paths = {};
+    this.regroup();
+    this.redrawOnTurn(cx);
   }
 
   regroup() {
@@ -388,25 +485,19 @@ export default class KoiPond extends View {
     }
   }
 
-  steer() {
-    let changed = false;
-    for (const fish of this.pond().school) {
-      const koi = this.koi[fish.name];
-      if (!koi) continue;
-      const diff = angleTo(koi.face, koi.heading);
-      if (Math.abs(diff) < 0.001) continue;
-      const before = [slot(koi.face), this.bend(koi)];
-      koi.face += Math.max(-koi.turnStep, Math.min(koi.turnStep, diff));
-      if (slot(koi.face) !== before[0] || this.bend(koi) !== before[1]) changed = true;
-    }
-    return changed;
-  }
-
-  bend(koi) {
-    if (koi.gait === "coast") return null;
-    const lag = angleTo(koi.face, koi.heading);
-    const turning = Math.abs(koi.turning) > BEND_ABOVE ? koi.turning : Math.abs(lag) > BEND_LAG ? lag : 0;
-    return turning > 0 ? "right" : turning < 0 ? "left" : null;
+  redrawOnTurn(cx) {
+    this.turnTimer?.cancel();
+    this.turnTimer = null;
+    const now = Date.now();
+    const school = this.pond().school.map((fish) => this.koi[fish.name]).filter(Boolean);
+    const wait = Math.min(...school.map((koi) => koi.untilTurn(now)));
+    if (wait === Infinity) return;
+    const due = this.lastSwim + Math.ceil((now + wait + 1 - this.lastSwim) / TURN_STEP) * TURN_STEP;
+    this.turnTimer = cx.timer.after(Math.max(1, Math.round(due - now)), (cx) => {
+      if (!window()?.visible) return;
+      cx.notify();
+      this.redrawOnTurn(cx);
+    });
   }
 
   bounds(fish) {
@@ -421,7 +512,7 @@ export default class KoiPond extends View {
     const steps = Math.ceil(Math.abs(delta) / koi.turnStep);
     const stride = (speed * TURN_STEP) / 1000;
     const legs = [];
-    let [x, y] = drawn(koi, Date.now());
+    let [x, y] = koi.drawn(Date.now());
     for (let i = 1; i <= steps; i++) {
       const heading = koi.heading + (delta * i) / steps;
       [x, y] = clamp(x + Math.cos(heading) * stride, y + Math.sin(heading) * stride);
@@ -437,8 +528,9 @@ export default class KoiPond extends View {
       done(cx);
       return;
     }
-    this.move(koi, leg, Date.now());
-    cx.notify();
+    koi.move(leg, Date.now());
+    this.redrawOnTurn(cx);
+    this.refresh(cx);
     cx.timer.after(leg.duration, (cx) => this.follow(koi, token, rest, cx, done));
   }
 
@@ -450,7 +542,7 @@ export default class KoiPond extends View {
       const { reactivity } = fish.temper;
       const reach = REACH * (0.8 + 0.4 * reactivity);
       const now = Date.now();
-      const [fx, fy] = drawn(koi, now);
+      const [fx, fy] = koi.drawn(now);
       const dist = Math.hypot(fx - x, fy - y);
       if (dist > reach) return;
       const token = (koi.token ?? 0) + 1;
@@ -458,12 +550,12 @@ export default class KoiPond extends View {
       Object.assign(koi, { token, hold: Infinity });
       this.sink(koi, "deep", STARTLE_DIVE, STARTLE_DEEP, now);
       const flee = dist < 1 ? koi.heading : Math.atan2(fy - y, fx - x);
-      this.prepare(fish, koi.face, flee, "brisk");
+      this.prepare(fish, koi.facing(now), flee, "brisk");
       this.need(sprite(fish.name, "cruise", flee, null), true);
       const notice = NOTICE.base + (1 - reactivity) * NOTICE.calm + Math.random() * NOTICE.jitter + (dist / reach) * NOTICE.far;
       cx.timer.after(Math.round(notice), (cx) => {
         if (koi.token !== token) return;
-        const [nx, ny] = drawn(koi, Date.now());
+        const [nx, ny] = koi.drawn(Date.now());
         const away = Math.hypot(nx - x, ny - y) < 1 ? koi.heading : Math.atan2(ny - y, nx - x);
         const speed = this.cruising(fish, pond) * lerp(SPEEDUP, 0.6 * reactivity + 0.4 * Math.random());
         const travel = lerp(FLEE, 1 - dist / reach) * (0.75 + 0.5 * reactivity);
@@ -476,7 +568,8 @@ export default class KoiPond extends View {
           koi.gait = "cruise";
           const best = this.plan(fish, koi);
           this.prepare(fish, koi.heading, Math.atan2(best.y - koi.y, best.x - koi.x), "cruise");
-          cx.notify();
+          this.redrawOnTurn(cx);
+          this.refresh(cx);
           cx.timer.after(LINGER, (cx) => {
             if (koi.token === token) this.rejoin(fish, koi, token, cx, best);
           });
@@ -511,14 +604,14 @@ export default class KoiPond extends View {
   ripple(kind, x, y, cx) {
     const ripple = { id: ++this.seq, kind, x: Math.round(x), y: Math.round(y), open: false };
     this.ripples = [...this.ripples.slice(-7), ripple];
-    cx.notify();
+    this.refresh(cx);
     cx.timer.after(34, (cx) => {
       ripple.open = true;
-      cx.notify();
+      this.refresh(cx);
     });
     cx.timer.after(RIPPLES[kind].duration + 450, (cx) => {
       this.ripples = this.ripples.filter((r) => r !== ripple);
-      cx.notify();
+      this.refresh(cx);
     });
   }
 
@@ -544,7 +637,8 @@ export default class KoiPond extends View {
     const koi = this.koi[fish.name];
     if (!koi) return null;
     const { size } = SPRITES[fish.name];
-    const path = sprite(fish.name, koi.gait, koi.face ?? koi.heading, this.bend(koi));
+    const now = Date.now();
+    const path = sprite(fish.name, koi.gait, koi.facing(now), koi.bend(now));
     this.seen.add(path);
     return div().id(`koi-${fish.name}`).absolute()
       .left(Math.round(koi.x - size / 2)).top(Math.round(koi.y - size / 2)).size(size)
@@ -553,12 +647,12 @@ export default class KoiPond extends View {
       .child(image(path).size(size));
   }
 
-  render() {
+  render(cx) {
+    if (window()?.visible) this.startSwimming(cx);
     const t = theme();
     const water = settings()?.dark === false ? WATER.light : WATER.dark;
     const scale = Number(settings()?.zoom) || 1;
-    const pond = this.pond();
-    const { w, h, compact: narrow } = pond;
+    const { w, h, compact: narrow } = this.pond(this.size);
     const key = `${w}x${h}`;
     const pads = narrow ? [] : [
       ["lily.svg", z(17), z(7), h - z(22), 9100],
@@ -569,19 +663,11 @@ export default class KoiPond extends View {
 
     return div().id("koi-pond").relative().size_full().overflow_hidden().rounded(ROUND)
       .bg(water.shallow)
-      .on_size_change((raw, cx) => {
-        const scale = Number(settings()?.zoom) || 1;
-        const size = { width: raw.width / scale, height: raw.height / scale };
-        if (Math.round(size.width) === w && Math.round(size.height) === h) return;
-        this.size = size;
-        this.paths = {};
-        this.regroup();
-        cx.notify();
-      })
+      .on_size_change((raw, cx) => this.measure(raw, cx))
       .on_mouse_down("left", (event, cx) => this.splash(event, cx))
       .children([...this.warm.keys()].map((path) => image(path).absolute().size(1).opacity(0)))
       .children(texture(w, h, water.texture))
-      .children(pond.school.map((fish) => this.fish(fish)).filter(Boolean))
+      .children(this.pond().school.map((fish) => this.fish(fish)).filter(Boolean))
       .children(narrow ? [] : GLINTS.map(([fx, fy, len, period], i) =>
         div().id(`${key}-glint${i}`).absolute().left(Math.round(fx * w)).top(Math.round(fy * h)).w(Math.max(2, z(len))).h(1)
           .bg(water.glint).loop("opacity", { from: 0.04, to: 0.28, period })))

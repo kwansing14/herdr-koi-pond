@@ -1,5 +1,5 @@
 import { View, div, image } from "gpui-kit";
-import { theme, settings, window } from "herdr";
+import { theme, settings, window, checking } from "herdr";
 import { HEADINGS, FRAMES, GAP, FRAME_MS, SPRITES } from "./sprites.js";
 
 const art = (name) => `mods/koi/${name}`;
@@ -309,7 +309,7 @@ export default class KoiPond extends View {
   }
 
   startTicking(cx) {
-    if (this.ticking) return;
+    if (this.ticking || checking()) return;
     this.ticking = cx.timer.every(FRAME_TICK, (cx) => this.tick(cx));
   }
 
